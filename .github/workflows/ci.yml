@@ -1,0 +1,88 @@
+# SPDX-FileCopyrightText: 2026 Poyraz
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "GCC Release",       cxx: g++,     type: Release,        extra: "" }
+          - { name: "GCC Debug shared",  cxx: g++,     type: Debug,          extra: "-DBUILD_SHARED_LIBS=ON" }
+          - { name: "Clang Release",     cxx: clang++, type: Release,        extra: "" }
+          - { name: "GCC ASan+UBSan",    cxx: g++,     type: Debug,          extra: "-DPMVISION_SANITIZER=address\\;undefined" }
+          - { name: "GCC TSan",          cxx: g++,     type: RelWithDebInfo, extra: "-DPMVISION_SANITIZER=thread" }
+          - { name: "GCC no SIMD",       cxx: g++,     type: Release,        extra: "-DPMVISION_ENABLE_SIMD=OFF" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Allow TSan on newer kernels (high mmap randomisation breaks it)
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.extra }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Install + find_package consumer
+        if: matrix.name == 'GCC Release'
+        run: |
+          cmake --install build --prefix "$PWD/prefix"
+          mkdir consumer && cd consumer
+          printf 'cmake_minimum_required(VERSION 3.20)\nproject(c CXX)\nset(CMAKE_CXX_STANDARD 20)\nfind_package(pmvision 0.1 REQUIRED)\nadd_executable(c main.cpp)\ntarget_link_libraries(c PRIVATE pmvision::pmvision)\n' > CMakeLists.txt
+          printf '#include <pmvision/pmvision.hpp>\nint main(){ pmvision::SerialExecutor e; return e.concurrency()==1 ? 0 : 1; }\n' > main.cpp
+          cmake -S . -B b -G Ninja -DCMAKE_PREFIX_PATH="$PWD/../prefix" && cmake --build b && ./b/c
+
+  aarch64:
+    name: Linux aarch64 (cross + qemu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-aarch64-linux-gnu qemu-user
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/aarch64-linux-gnu.cmake
+      - name: Build
+        run: cmake --build build
+      - name: Test under qemu (correctness only, timings are meaningless)
+        run: ctest --test-dir build --output-on-failure --timeout 3000
+
+  mingw-cross:
+    name: Windows MinGW-w64 (cross build)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-mingw-w64-x86-64-posix
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/mingw-w64-x86_64.cmake
+      - name: Build
+        run: cmake --build build
+
+  windows-mingw:
+    name: Windows MSYS2 MinGW64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

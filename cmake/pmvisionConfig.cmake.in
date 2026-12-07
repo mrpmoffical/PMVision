@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Poyraz
+# SPDX-License-Identifier: Apache-2.0
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+include("${CMAKE_CURRENT_LIST_DIR}/pmvisionTargets.cmake")
+check_required_components(pmvision)
